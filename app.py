@@ -1,5 +1,6 @@
 import streamlit as st
 from services.sarvam_pipeline import (
+    LANGUAGE_MAP,
     analyze_scam,
     synthesize_speech,
     transcribe_audio,
@@ -17,7 +18,13 @@ st.caption(
     "and Sarvam's latest TTS model."
 )
 
-language = st.selectbox("Choose your language", ["English", "Tamil", "Hindi"])
+language = st.selectbox("Choose your language", list(LANGUAGE_MAP.keys()))
+
+PRESET_SCAMS = {
+    "KYC Phishing": "Your bank KYC is expired! Click bit.ly/kyc-now or your account will be blocked in 2 hours.",
+    "UPI Refund Scam": "Dear customer, Rs. 4,500 cashback is pending. Scan this QR code and enter your UPI PIN to receive the refund.",
+    "Digital Arrest Call": "This is Mumbai Cyber Crime Police. A parcel with illegal items is linked to your Aadhaar. Join this video call immediately or you will be arrested.",
+}
 
 tab_voice, tab_text = st.tabs(["🎙️ Speak Your Query", "📝 Paste Message / Text"])
 
@@ -31,8 +38,19 @@ with tab_voice:
         st.info(f"**Transcript:** {user_query}")
 
 with tab_text:
+    st.markdown("**Quick test examples (click to fill):**")
+    col1, col2, col3 = st.columns(3)
+    if col1.button("KYC Phishing", use_container_width=True):
+        st.session_state["scam_input"] = PRESET_SCAMS["KYC Phishing"]
+    if col2.button("UPI Refund Scam", use_container_width=True):
+        st.session_state["scam_input"] = PRESET_SCAMS["UPI Refund Scam"]
+    if col3.button("Digital Arrest Call", use_container_width=True):
+        st.session_state["scam_input"] = PRESET_SCAMS["Digital Arrest Call"]
+
     text_input = st.text_area(
         "Paste the suspicious SMS, WhatsApp message, or call scenario:",
+        value=st.session_state.get("scam_input", ""),
+        key="scam_input",
         placeholder="Example: Your KYC is expired! Click bit.ly/xyz or your bank account will be blocked in 2 hours.",
         height=120,
     )

@@ -19,6 +19,14 @@ LANGUAGE_MAP = {
     "English": "en-IN",
     "Tamil": "ta-IN",
     "Hindi": "hi-IN",
+    "Telugu": "te-IN",
+    "Kannada": "kn-IN",
+    "Malayalam": "ml-IN",
+    "Marathi": "mr-IN",
+    "Bengali": "bn-IN",
+    "Gujarati": "gu-IN",
+    "Punjabi": "pa-IN",
+    "Odia": "od-IN",
 }
 
 
