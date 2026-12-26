@@ -311,7 +311,7 @@ def analyze_scam(
         ],
         temperature=0.2,
         max_tokens=2048,
-        reasoning_effort="none",
+        reasoning_effort="low",
     )
 
     message = response.choices[0].message
