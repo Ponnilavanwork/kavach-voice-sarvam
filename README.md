@@ -1,13 +1,53 @@
-# KavachVoice 🛡️
+# 🛡️ KavachVoice — Multilingual Voice Cyber-Safety Shield
 
-A multilingual voice cyber-safety and scam shield powered by **Sarvam AI** that helps everyday users—especially parents and elders—spot digital scams in Tamil, Hindi, or English.
+KavachVoice is a multilingual voice cyber-safety and scam detection app built for the **Sarvam Year-End Hackathon**. It helps users—especially elders and non-English speakers—spot phishing, UPI refund scams, and digital arrest calls, and hear calm, clear spoken warnings in their own language.
 
-## Sarvam Products Integrated
-- **Saaras (Speech-to-Text):** Transcribes spoken user queries in regional Indian languages.
-- **Sarvam 105B (LLM):** Analyzes scam patterns, assigns a risk level, and generates simple safety steps.
-- **Sarvam's latest TTS model:** Reads the safety verdict aloud in a calm, empathetic Indian voice.
+## 🔗 Quick Links
+- **Live App:** https://kavach-voice-sarvam-whydbhasgviqhfnzgfupgc.streamlit.app
+- **Demo Video:** https://youtu.be/EdHD_7RcPpA
+- **GitHub Repo:** https://github.com/Ponnilavanwork/kavach-voice-sarvam
 
-## Local Setup
-1. Install dependencies: `pip install streamlit sarvamai python-dotenv`
-2. Add `SARVAM_API_KEY` and `SARVAM_TTS_MODEL` to your `.env` file.
-3. Run the app: `streamlit run app.py`
+## ✨ Key Features
+- **Voice & Text Input:** Speak a suspicious call/message query or paste SMS/WhatsApp text directly.
+- **One-Click Scam Presets:** Test instantly with *KYC Phishing*, *UPI Refund Scam*, and *Digital Arrest Call*.
+- **10 Indian Languages (+ English):** End-to-end multilingual analysis and spoken safety warnings.
+- **Clear Risk Breakdown:** High/Medium/Low risk classification, explanation of red flags, and actionable next steps.
+
+## 🧠 Sarvam AI Stack
+- **Saaras (STT):** Converts spoken voice queries into text.
+- **Sarvam 105B (LLM):** Analyzes suspicious messages/calls and generates risk level + safety steps.
+- **Bulbul (TTS):** Delivers calm, empathetic spoken warnings in the user's chosen language.
+
+## 🚀 Run Locally
+
+### 1. Clone the repo
+```bash
+git clone https://github.com/Ponnilavanwork/kavach-voice-sarvam.git
+cd kavach-voice-sarvam
+```
+
+### 2. Create a virtual environment & install dependencies
+```bash
+python -m venv .venv
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# Linux/macOS:
+# source .venv/bin/activate
+
+pip install -r requirements.txt
+```
+
+### 3. Add your environment variables
+Create a `.env` file in the root folder:
+```env
+SARVAM_API_KEY=your_sarvam_api_key_here
+SARVAM_TTS_MODEL=your_tts_model_name
+```
+
+### 4. Start the app
+```bash
+streamlit run app.py
+```
+
+## 📌 Hackathon Track
+Built for the **Sarvam Year-End Hackathon** — empowering everyday digital safety across Indian languages.
