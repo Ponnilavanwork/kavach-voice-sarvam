@@ -240,11 +240,9 @@ def _normalize_llm_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         or "Suspicious Activity"
     )
 
-    voice_script = str(payload.get("voice_script", summary)).strip()
+    voice_script = _strip_tags(str(payload.get("voice_script", summary)))
     if not voice_script:
         voice_script = "Please stay calm and verify this message before taking any action."
-    if not voice_script.startswith("<"):
-        voice_script = f"<calm>{voice_script}"
 
     return {
         "risk_level": risk,
@@ -293,8 +291,9 @@ def analyze_scam(
         '- "summary": 1-2 clear sentences explaining why it is or is not a scam.\n'
         '- "red_flags": List of 1-4 concise warning signs (empty list [] if SAFE).\n'
         '- "action_steps": List of 2-3 immediate, practical steps the user should take.\n'
-        '- "voice_script": Comforting spoken advice (MAX 380 characters) starting with <calm> '
-        "so it can be read aloud directly. Never tell users to enter a UPI PIN to receive money."
+        '- "voice_script": Comforting spoken advice (MAX 380 characters) written as plain '
+        "natural speech with NO XML/HTML tags or brackets so it can be read aloud directly. "
+        "Never tell users to enter a UPI PIN to receive money."
     )
 
     user_prompt = (
@@ -310,7 +309,7 @@ def analyze_scam(
             {"role": "user", "content": user_prompt},
         ],
         temperature=0.2,
-        max_tokens=2048,
+        max_tokens=4096,
         reasoning_effort="low",
     )
 
@@ -329,9 +328,9 @@ def analyze_scam(
             normalized["action_steps"] = [
                 ensure_language(s, language_name) for s in normalized["action_steps"]
             ]
-            normalized["voice_script"] = (
-                f"<calm>{ensure_language(normalized['voice_script'], language_name)[:480]}"
-            )
+            normalized["voice_script"] = ensure_language(
+                normalized["voice_script"], language_name
+            )[:480]
         return normalized
 
     fallback_level = (
@@ -381,7 +380,7 @@ def analyze_scam(
             "summary": fallback_summary,
             "red_flags": red_flags,
             "action_steps": action_steps,
-            "voice_script": f"<calm>{fallback_summary[:360]}",
+            "voice_script": _strip_tags(fallback_summary)[:360],
         }
     )
 
@@ -392,16 +391,13 @@ def synthesize_speech(script: str, language_name: str = "English") -> bytes:
     models = get_model_config()
     lang_code = LANGUAGE_MAP.get(language_name, "en-IN")
 
-    raw = (script or "").strip()
-    tag_match = re.match(r"^(<[a-zA-Z_]+>\s*)", raw)
-    leading_tag = tag_match.group(1).strip() if tag_match else ""
-    spoken_body = raw[tag_match.end():].strip() if tag_match else raw
-
+    spoken_body = _strip_tags(script)
     if spoken_body and not is_in_target_script(spoken_body, language_name):
         spoken_body = ensure_language(spoken_body, language_name)
 
-    safe_text = f"{leading_tag}{spoken_body}" if leading_tag else spoken_body
-    safe_text = safe_text[:495]
+    safe_text = spoken_body[:495]
+    if not safe_text:
+        raise ValueError("No spoken text available for TTS.")
 
     response = client.text_to_speech.convert(
         text=safe_text,

@@ -343,7 +343,7 @@ if run_scan:
                     summary = ensure_language(summary, language)
                     red_flags = [ensure_language(f, language) for f in red_flags]
                     action_steps = [ensure_language(s, language) for s in action_steps]
-                voice_script = f"<calm>{summary[:360]}"
+                voice_script = summary[:360]
 
             # Step 4: Bulbul Calm Spoken Warning (auto-translated by Mayura if needed)
             if has_api_key() and voice_script:
@@ -455,7 +455,7 @@ if result:
                     new_audio = None
                     new_tts_err = ""
                     try:
-                        new_audio = synthesize_speech(f"<calm>{new_voice}", language)
+                        new_audio = synthesize_speech(new_voice, language)
                     except Exception as tts_exc:
                         new_tts_err = str(tts_exc)
 
@@ -466,7 +466,7 @@ if result:
                             "summary": new_summary,
                             "red_flags": new_flags,
                             "action_steps": new_steps,
-                            "voice_script": f"<calm>{new_voice[:480]}",
+                            "voice_script": new_voice[:480],
                             "audio_bytes": new_audio,
                             "tts_error": new_tts_err,
                             "alert_text": build_family_alert_text(
@@ -591,8 +591,18 @@ if result:
                         translated_alert = tr_res["translated_text"]
                         fam_audio = None
                         try:
-                            short_voice = translated_alert.replace("\n", " ")[:480]
-                            fam_audio = synthesize_speech(f"<calm>{short_voice}", target_lang)
+                            first_step = (
+                                result["action_steps"][0] if result["action_steps"] else ""
+                            )
+                            spoken_source = f"{result['summary']} {first_step}".strip()
+                            spoken_tr = ensure_language(
+                                spoken_source,
+                                target_lang,
+                                result["language"],
+                                force=True,
+                            )
+                            if spoken_tr.strip():
+                                fam_audio = synthesize_speech(spoken_tr[:360], target_lang)
                         except Exception:
                             fam_audio = None
                         st.session_state["family_alerts"][fam_key] = {
