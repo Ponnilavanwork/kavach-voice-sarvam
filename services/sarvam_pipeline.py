@@ -24,6 +24,19 @@ LANGUAGE_MAP: Dict[str, str] = {
 }
 CODE_TO_LANGUAGE: Dict[str, str] = {v: k for k, v in LANGUAGE_MAP.items()}
 
+SCRIPT_RANGES: Dict[str, tuple] = {
+    "Tamil": (0x0B80, 0x0BFF),
+    "Hindi": (0x0900, 0x097F),
+    "Marathi": (0x0900, 0x097F),
+    "Telugu": (0x0C00, 0x0C7F),
+    "Kannada": (0x0C80, 0x0CFF),
+    "Malayalam": (0x0D00, 0x0D7F),
+    "Bengali": (0x0980, 0x09FF),
+    "Gujarati": (0x0A80, 0x0AFF),
+    "Punjabi": (0x0A00, 0x0A7F),
+    "Odia": (0x0B00, 0x0B7F),
+}
+
 _CLIENT = None
 
 
@@ -76,13 +89,57 @@ def has_api_key() -> bool:
     return bool(_get_config("SARVAM_API_KEY"))
 
 
+def _strip_tags(text: str) -> str:
+    return re.sub(r"<[^>]+>", "", text or "").strip()
+
+
+def is_in_target_script(text: str, language_name: str) -> bool:
+    """Checks if text is predominantly written in the selected language's native script."""
+    cleaned = _strip_tags(text)
+    if not cleaned:
+        return False
+    if language_name == "English":
+        return not any(
+            lo <= ord(ch) <= hi for ch in cleaned for lo, hi in SCRIPT_RANGES.values()
+        )
+    bounds = SCRIPT_RANGES.get(language_name)
+    if not bounds:
+        return True
+    lo, hi = bounds
+    target_chars = sum(1 for ch in cleaned if lo <= ord(ch) <= hi)
+    latin_chars = sum(1 for ch in cleaned if "a" <= ch.lower() <= "z")
+    total = target_chars + latin_chars
+    return total > 0 and (target_chars / total) >= 0.5
+
+
+def ensure_language(
+    text: str,
+    target_language_name: str,
+    source_language_name: str = "auto",
+    force: bool = False,
+) -> str:
+    """Translates text via Mayura if it isn't already in target_language_name's script."""
+    plain = _strip_tags(text)
+    if not plain or (not force and is_in_target_script(plain, target_language_name)):
+        return plain
+    try:
+        tr = translate_text(
+            plain,
+            target_language_name=target_language_name,
+            source_language_name=source_language_name,
+        )
+        translated = (tr.get("translated_text") or "").strip()
+        return translated or plain
+    except Exception:
+        return plain
+
+
 def extract_json_object(raw_content: str) -> Optional[Dict[str, Any]]:
     """Safely extracts the first JSON object from model output."""
     if not raw_content:
         return None
 
     cleaned = raw_content.strip()
-    # Strip markdown code fences if present
     cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s*```$", "", cleaned)
 
@@ -178,7 +235,10 @@ def _normalize_llm_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     red_flags = [str(r).strip() for r in red_flags if str(r).strip()][:5]
 
     summary = str(payload.get("summary", "")).strip()
-    scam_type = str(payload.get("scam_type", "Suspicious Activity")).strip() or "Suspicious Activity"
+    scam_type = (
+        str(payload.get("scam_type", "Suspicious Activity")).strip()
+        or "Suspicious Activity"
+    )
 
     voice_script = str(payload.get("voice_script", summary)).strip()
     if not voice_script:
@@ -201,7 +261,7 @@ def analyze_scam(
     language_name: str = "English",
     forensic_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Analyzes a suspicious message/call using Sarvam 105B with forensic context."""
+    """Analyzes a suspicious message/call using Sarvam 105B with native-script enforcement."""
     client = _get_client()
     models = get_model_config()
 
@@ -216,12 +276,20 @@ def analyze_scam(
             context_lines.append("Matched Indicators: " + "; ".join(signals[:5]))
     forensic_block = "\n".join(context_lines) if context_lines else "No pre-scan alerts."
 
+    script_rule = (
+        f"Write ALL values for scam_type, summary, red_flags, action_steps, and voice_script "
+        f"in NATIVE {language_name} script ONLY (no English sentences and no Romanized "
+        f"transliteration such as Tanglish or Hinglish)."
+        if language_name != "English"
+        else "Write all values in clear, simple English."
+    )
+
     system_prompt = (
         "You are KavachVoice, a calm, empathetic cyber-safety specialist protecting everyday "
-        f"users and elders from digital scams in India. Respond strictly in {language_name} "
-        "using valid JSON ONLY (no markdown, no commentary) with these exact keys:\n"
+        f"users and elders from digital scams in India. {script_rule} "
+        "Respond using valid JSON ONLY (no markdown, no commentary) with these exact keys:\n"
         '- "risk_level": "HIGH", "MEDIUM", or "SAFE"\n'
-        '- "scam_type": Short label (e.g., "KYC Phishing", "UPI QR Scam", "Digital Arrest", "Legitimate Bank Alert")\n'
+        '- "scam_type": Short label (e.g., KYC phishing, UPI QR scam, Digital Arrest, Legitimate alert)\n'
         '- "summary": 1-2 clear sentences explaining why it is or is not a scam.\n'
         '- "red_flags": List of 1-4 concise warning signs (empty list [] if SAFE).\n'
         '- "action_steps": List of 2-3 immediate, practical steps the user should take.\n'
@@ -251,35 +319,68 @@ def analyze_scam(
 
     parsed = extract_json_object(raw_content)
     if parsed:
-        return _normalize_llm_payload(parsed)
+        normalized = _normalize_llm_payload(parsed)
+        if language_name != "English":
+            normalized["scam_type"] = ensure_language(normalized["scam_type"], language_name)
+            normalized["summary"] = ensure_language(normalized["summary"], language_name)
+            normalized["red_flags"] = [
+                ensure_language(f, language_name) for f in normalized["red_flags"]
+            ]
+            normalized["action_steps"] = [
+                ensure_language(s, language_name) for s in normalized["action_steps"]
+            ]
+            normalized["voice_script"] = (
+                f"<calm>{ensure_language(normalized['voice_script'], language_name)[:480]}"
+            )
+        return normalized
 
-    # Graceful fallback if reasoning exhausted tokens or returned non-JSON
-    fallback_summary = (
-        raw_content.strip()[:300]
-        if raw_content.strip()
-        else "Automated AI response was incomplete; rely on the forensic indicators below and verify directly."
-    )
     fallback_level = (
         forensic_context.get("heuristic_level", "MEDIUM") if forensic_context else "MEDIUM"
     )
     if raw_content.strip():
         fallback_summary = raw_content.strip()[:300]
     elif fallback_level == "SAFE":
-        fallback_summary = "No suspicious links, urgency tactics, or payment traps were detected. Still verify unexpected transactions via your official bank app."
+        fallback_summary = (
+            "No suspicious links, urgency tactics, or payment traps were detected. "
+            "Still verify unexpected transactions via your official bank app."
+        )
     else:
-        fallback_summary = "Suspicious patterns were detected locally. Please review the forensic indicators below and verify directly."
+        fallback_summary = (
+            "Suspicious patterns were detected locally. Please review the forensic "
+            "indicators below and verify directly."
+        )
+
+    scam_type = (
+        "Routine / Low-Risk Message"
+        if fallback_level == "SAFE"
+        else "Suspicious Pattern Detected"
+    )
+    red_flags = (forensic_context or {}).get("signals", [])[:3]
+    action_steps = (
+        [
+            "Never share OTPs or UPI PINs with callers.",
+            "Check transaction status inside your official bank app.",
+        ]
+        if fallback_level == "SAFE"
+        else [
+            "Do not click any links or share OTPs/UPI PINs.",
+            "Verify directly with your bank or call 1930.",
+        ]
+    )
+
+    if language_name != "English":
+        scam_type = ensure_language(scam_type, language_name)
+        fallback_summary = ensure_language(fallback_summary, language_name)
+        red_flags = [ensure_language(f, language_name) for f in red_flags]
+        action_steps = [ensure_language(s, language_name) for s in action_steps]
 
     return _normalize_llm_payload(
         {
             "risk_level": fallback_level,
-            "scam_type": "Routine / Low-Risk Message" if fallback_level == "SAFE" else "Suspicious Pattern Detected",
+            "scam_type": scam_type,
             "summary": fallback_summary,
-            "red_flags": (forensic_context or {}).get("signals", [])[:3],
-            "action_steps": (
-                ["Never share OTPs or UPI PINs with callers.", "Check transaction status inside your official bank app."]
-                if fallback_level == "SAFE"
-                else ["Do not click any links or share OTPs/UPI PINs.", "Verify directly with your bank or call 1930."]
-            ),
+            "red_flags": red_flags,
+            "action_steps": action_steps,
             "voice_script": f"<calm>{fallback_summary[:360]}",
         }
     )
@@ -290,7 +391,17 @@ def synthesize_speech(script: str, language_name: str = "English") -> bytes:
     client = _get_client()
     models = get_model_config()
     lang_code = LANGUAGE_MAP.get(language_name, "en-IN")
-    safe_text = (script or "").strip()[:495]
+
+    raw = (script or "").strip()
+    tag_match = re.match(r"^(<[a-zA-Z_]+>\s*)", raw)
+    leading_tag = tag_match.group(1).strip() if tag_match else ""
+    spoken_body = raw[tag_match.end():].strip() if tag_match else raw
+
+    if spoken_body and not is_in_target_script(spoken_body, language_name):
+        spoken_body = ensure_language(spoken_body, language_name)
+
+    safe_text = f"{leading_tag}{spoken_body}" if leading_tag else spoken_body
+    safe_text = safe_text[:495]
 
     response = client.text_to_speech.convert(
         text=safe_text,

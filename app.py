@@ -14,6 +14,7 @@ from services.sarvam_pipeline import (
     CODE_TO_LANGUAGE,
     LANGUAGE_MAP,
     analyze_scam,
+    ensure_language,
     get_model_config,
     has_api_key,
     synthesize_speech,
@@ -110,7 +111,7 @@ def _clear_inputs() -> None:
     st.session_state["latest_result"] = None
 
 
-# Sidebar: Architecture, Emergency Info & Session Metrics
+# Sidebar: Architecture, Emergency Info & Session Metrics placeholder
 models = get_model_config()
 with st.sidebar:
     st.header("🛡️ KavachVoice Stack")
@@ -155,7 +156,7 @@ st.caption(
     "Saaras STT + Sarvam 105B + Mayura Translate + Bulbul TTS across 11 languages."
 )
 
-# Language & Quick Test Strip (visible immediately on first load)
+# Language & Quick Test Strip
 top_col1, top_col2 = st.columns([2, 1])
 with top_col1:
     language = st.selectbox("Choose your preferred language", list(LANGUAGE_MAP.keys()))
@@ -269,7 +270,6 @@ if run_scan:
                     detected_lang_name = CODE_TO_LANGUAGE.get(src_code, src_code)
                     translated_en = tr.get("translated_text", "")
                     if translated_en and translated_en != active_query:
-                        # Combine original + English translation for stronger forensic recall
                         forensic = run_forensic_scan(f"{active_query}\n{translated_en}")
                         analysis_input = (
                             f"Original ({detected_lang_name}): {active_query}\n"
@@ -282,7 +282,9 @@ if run_scan:
                 except Exception as exc:
                     st.write(f"2. **Mayura Translation skipped:** {exc}")
             else:
-                st.write("2. **Mayura Cross-Lingual Input:** Skipped (available anytime below for family alerts)")
+                st.write(
+                    "2. **Mayura Cross-Lingual Input:** Skipped (available anytime below for family alerts)"
+                )
 
             # Step 3: Sarvam 105B Deep Reasoning
             if has_api_key():
@@ -300,7 +302,9 @@ if run_scan:
                     )
                 except Exception as exc:
                     llm_error = str(exc)
-                    st.write(f"3. **Sarvam 105B unavailable** — falling back to Forensic Engine: `{llm_error}`")
+                    st.write(
+                        f"3. **Sarvam 105B unavailable** — falling back to Forensic Engine: `{llm_error}`"
+                    )
             else:
                 llm_error = "SARVAM_API_KEY not configured."
                 st.write("3. **Sarvam 105B skipped** (offline mode) — using Forensic Engine.")
@@ -334,9 +338,14 @@ if run_scan:
                     if merged["final_level"] != "SAFE"
                     else ["Stay cautious and never share OTPs or PINs with unknown callers."]
                 )
+                if has_api_key() and language != "English":
+                    scam_type = ensure_language(scam_type, language)
+                    summary = ensure_language(summary, language)
+                    red_flags = [ensure_language(f, language) for f in red_flags]
+                    action_steps = [ensure_language(s, language) for s in action_steps]
                 voice_script = f"<calm>{summary[:360]}"
 
-            # Step 4: Bulbul Calm Spoken Warning
+            # Step 4: Bulbul Calm Spoken Warning (auto-translated by Mayura if needed)
             if has_api_key() and voice_script:
                 t0 = time.perf_counter()
                 try:
@@ -400,7 +409,7 @@ if run_scan:
             },
         )
 
-# Render latest result OUTSIDE button click so Mayura/Download interactions persist!
+# Render latest result OUTSIDE button click so Mayura/Switch/Download interactions persist
 result = st.session_state.get("latest_result")
 if result:
     st.divider()
@@ -408,6 +417,70 @@ if result:
     level = merged["final_level"]
     score = merged["combined_score"]
     forensic = result["forensic"]
+
+    # Instant 1-click re-translate & re-speak when user changes the language dropdown
+    if result["language"] != language:
+        sw_col1, sw_col2 = st.columns([3, 1])
+        sw_col1.info(
+            f"Showing result in **{result['language']}**. "
+            f"You selected **{language}** above."
+        )
+        if sw_col2.button(
+            f"🔊 Switch to {language}",
+            key=f"switch_lang_{result['scan_id']}_{language}",
+            use_container_width=True,
+        ):
+            if not has_api_key():
+                st.warning("Configure SARVAM_API_KEY to translate and regenerate audio.")
+            else:
+                with st.spinner(f"Translating & speaking in {language}..."):
+                    src_lang = result["language"]
+                    new_summary = ensure_language(
+                        result["summary"], language, src_lang, force=True
+                    )
+                    new_voice = ensure_language(
+                        result["voice_script"], language, src_lang, force=True
+                    )
+                    new_steps = [
+                        ensure_language(s, language, src_lang, force=True)
+                        for s in result["action_steps"]
+                    ]
+                    new_flags = [
+                        ensure_language(f, language, src_lang, force=True)
+                        for f in result["red_flags"]
+                    ]
+                    new_scam_type = ensure_language(
+                        result["scam_type"], language, src_lang, force=True
+                    )
+                    new_audio = None
+                    new_tts_err = ""
+                    try:
+                        new_audio = synthesize_speech(f"<calm>{new_voice}", language)
+                    except Exception as tts_exc:
+                        new_tts_err = str(tts_exc)
+
+                    result.update(
+                        {
+                            "language": language,
+                            "scam_type": new_scam_type,
+                            "summary": new_summary,
+                            "red_flags": new_flags,
+                            "action_steps": new_steps,
+                            "voice_script": f"<calm>{new_voice[:480]}",
+                            "audio_bytes": new_audio,
+                            "tts_error": new_tts_err,
+                            "alert_text": build_family_alert_text(
+                                scam_type=new_scam_type,
+                                final_level=result["merged"]["final_level"],
+                                combined_score=result["merged"]["combined_score"],
+                                summary=new_summary,
+                                action_steps=new_steps,
+                                iocs=result["forensic"]["iocs"],
+                            ),
+                        }
+                    )
+                    st.session_state["latest_result"] = result
+                    st.rerun()
 
     if level == "HIGH":
         st.markdown(
@@ -550,6 +623,8 @@ if result:
 if st.session_state["scan_history"]:
     with st.expander(f"📊 Session Scan History ({len(st.session_state['scan_history'])})"):
         st.dataframe(st.session_state["scan_history"], use_container_width=True, hide_index=True)
+
+# Populate sidebar metrics AFTER scan_history updates so counts are always live
 with sidebar_stats.container():
     history: List[Dict[str, Any]] = st.session_state["scan_history"]
     high_count = sum(1 for h in history if h.get("Level") == "HIGH")
