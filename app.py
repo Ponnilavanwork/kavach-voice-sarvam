@@ -14,6 +14,7 @@ from services.sarvam_pipeline import (
     CODE_TO_LANGUAGE,
     LANGUAGE_MAP,
     analyze_scam,
+    classify_with_prism,
     ensure_language,
     get_model_config,
     has_api_key,
@@ -117,6 +118,7 @@ with st.sidebar:
     st.header("🛡️ KavachVoice Stack")
     st.caption(
         f"**STT:** `{models['stt']}` (Saaras)  \n"
+        f"**Triage:** `{models['prism']}` (Sarvam Prism)  \n"
         f"**LLM:** `{models['llm']}` (Sarvam 105B)  \n"
         f"**Translate:** `{models['translate']}` (Mayura)  \n"
         f"**TTS:** `{models['tts']}` (Bulbul)  \n"
@@ -153,7 +155,7 @@ with st.sidebar:
 st.title("🛡️ KavachVoice")
 st.caption(
     "Hybrid multilingual cyber-safety shield — deterministic IoC forensics + "
-    "Saaras STT + Sarvam 105B + Mayura Translate + Bulbul TTS across 11 languages."
+    "Saaras STT + Sarvam Prism + Sarvam 105B + Mayura Translate + Bulbul TTS across 11 languages."
 )
 
 # Language & Quick Test Strip
@@ -173,7 +175,7 @@ for col, (label, sample_text) in zip(preset_cols, PRESET_SCAMS.items()):
     col.button(
         label,
         key=f"preset_{label}",
-        use_container_width=True,
+        width="stretch",
         on_click=_select_preset,
         args=(label, sample_text),
     )
@@ -229,8 +231,8 @@ if active_query:
 
 # Action Row
 btn_col1, btn_col2 = st.columns([4, 1])
-run_scan = btn_col1.button("🔍 Check for Scam", type="primary", use_container_width=True)
-btn_col2.button("Clear", use_container_width=True, on_click=_clear_inputs)
+run_scan = btn_col1.button("🔍 Check for Scam", type="primary", width="stretch")
+btn_col2.button("Clear", width="stretch", on_click=_clear_inputs)
 
 if run_scan:
     if not active_query:
@@ -239,6 +241,8 @@ if run_scan:
         t_start = time.perf_counter()
         detected_lang_name = ""
         analysis_input = active_query
+        prism_result = None
+        prism_ms = 0
         llm_result = None
         llm_error = ""
         audio_bytes = None
@@ -286,7 +290,21 @@ if run_scan:
                     "2. **Mayura Cross-Lingual Input:** Skipped (available anytime below for family alerts)"
                 )
 
-            # Step 3: Sarvam 105B Deep Reasoning
+            # Step 3: Sarvam Prism Calibrated Risk Triage
+            if has_api_key():
+                t0 = time.perf_counter()
+                try:
+                    prism_result = classify_with_prism(
+                        analysis_input, forensic_context=forensic
+                    )
+                    prism_ms = int((time.perf_counter() - t0) * 1000)
+                    st.write(f"3. **Sarvam Prism Triage:** Completed (`{prism_ms} ms`)")
+                except Exception as exc:
+                    st.write(f"3. **Sarvam Prism skipped:** {exc}")
+            else:
+                st.write("3. **Sarvam Prism skipped** (offline mode).")
+
+            # Step 4: Sarvam 105B Deep Reasoning
             if has_api_key():
                 t0 = time.perf_counter()
                 try:
@@ -297,17 +315,17 @@ if run_scan:
                     )
                     llm_ms = int((time.perf_counter() - t0) * 1000)
                     st.write(
-                        f"3. **Sarvam 105B Verdict:** `{llm_result['risk_level']}` "
+                        f"4. **Sarvam 105B Verdict:** `{llm_result['risk_level']}` "
                         f"— *{llm_result['scam_type']}* (`{llm_ms} ms`)"
                     )
                 except Exception as exc:
                     llm_error = str(exc)
                     st.write(
-                        f"3. **Sarvam 105B unavailable** — falling back to Forensic Engine: `{llm_error}`"
+                        f"4. **Sarvam 105B unavailable** — falling back to Forensic Engine: `{llm_error}`"
                     )
             else:
                 llm_error = "SARVAM_API_KEY not configured."
-                st.write("3. **Sarvam 105B skipped** (offline mode) — using Forensic Engine.")
+                st.write("4. **Sarvam 105B skipped** (offline mode) — using Forensic Engine.")
 
             merged = merge_verdicts(forensic, llm_result)
 
@@ -345,18 +363,18 @@ if run_scan:
                     action_steps = [ensure_language(s, language) for s in action_steps]
                 voice_script = summary[:360]
 
-            # Step 4: Bulbul Calm Spoken Warning (auto-translated by Mayura if needed)
+            # Step 5: Bulbul Calm Spoken Warning (auto-translated by Mayura if needed)
             if has_api_key() and voice_script:
                 t0 = time.perf_counter()
                 try:
                     audio_bytes = synthesize_speech(voice_script, language)
                     tts_ms = int((time.perf_counter() - t0) * 1000)
-                    st.write(f"4. **Bulbul Voice Warning:** Generated (`{tts_ms} ms`)")
+                    st.write(f"5. **Bulbul Voice Warning:** Generated (`{tts_ms} ms`)")
                 except Exception as exc:
                     tts_error = str(exc)
-                    st.write(f"4. **Bulbul Audio skipped:** {tts_error}")
+                    st.write(f"5. **Bulbul Audio skipped:** {tts_error}")
             else:
-                st.write("4. **Bulbul Audio:** Skipped (no API key or script)")
+                st.write("5. **Bulbul Audio:** Skipped (no API key or script)")
 
             total_ms = int((time.perf_counter() - t_start) * 1000)
             status.update(
@@ -384,6 +402,8 @@ if run_scan:
             "detected_lang": detected_lang_name,
             "query": active_query,
             "forensic": forensic,
+            "prism_result": prism_result,
+            "prism_ms": prism_ms,
             "merged": merged,
             "scam_type": scam_type,
             "summary": summary,
@@ -428,7 +448,7 @@ if result:
         if sw_col2.button(
             f"🔊 Switch to {language}",
             key=f"switch_lang_{result['scan_id']}_{language}",
-            use_container_width=True,
+            width="stretch",
         ):
             if not has_api_key():
                 st.warning("Configure SARVAM_API_KEY to translate and regenerate audio.")
@@ -542,7 +562,7 @@ if result:
     elif result["tts_error"]:
         st.warning(f"Could not generate audio playback: {result['tts_error']}")
 
-    # Technical Evidence / IoC Breakdown
+    # Technical Evidence / IoC Breakdown + Sarvam Prism Telemetry
     with st.expander("🔎 Forensic Evidence & Extracted Indicators (IoCs)", expanded=(level == "HIGH")):
         iocs = forensic["iocs"]
         ic1, ic2, ic3 = st.columns(3)
@@ -565,6 +585,14 @@ if result:
         else:
             st.caption("No heuristic scam rules triggered.")
 
+        if result.get("prism_result"):
+            st.divider()
+            st.markdown(
+                f"**Sarvam Prism Calibrated Triage** "
+                f"(`{result['prism_result']['model']}`, `{result.get('prism_ms', 0)} ms`):"
+            )
+            st.json(result["prism_result"]["answers"])
+
     # Cross-Language Family Alert Feature (Mayura + Bulbul)
     with st.expander("👨‍👩‍👧 Warn a Family Member in Another Language (Mayura + Bulbul)"):
         st.caption(
@@ -574,7 +602,7 @@ if result:
         other_langs = [l for l in LANGUAGE_MAP.keys() if l != result["language"]]
         fc1, fc2 = st.columns([2, 1])
         target_lang = fc1.selectbox("Relative's language", other_langs, key="relative_lang")
-        generate_family = fc2.button("Translate & Speak", use_container_width=True)
+        generate_family = fc2.button("Translate & Speak", width="stretch")
 
         fam_key = f"{result['scan_id']}:{target_lang}"
         if generate_family:
@@ -614,7 +642,7 @@ if result:
 
         if fam_key in st.session_state["family_alerts"]:
             fam_payload = st.session_state["family_alerts"][fam_key]
-            st.code(fam_payload["text"], language=None)
+            st.info(fam_payload["text"])
             if fam_payload["audio"]:
                 st.audio(fam_payload["audio"], format="audio/wav")
 
@@ -632,7 +660,7 @@ if result:
 # Session Comparison Table
 if st.session_state["scan_history"]:
     with st.expander(f"📊 Session Scan History ({len(st.session_state['scan_history'])})"):
-        st.dataframe(st.session_state["scan_history"], use_container_width=True, hide_index=True)
+        st.dataframe(st.session_state["scan_history"], width="stretch", hide_index=True)
 
 # Populate sidebar metrics AFTER scan_history updates so counts are always live
 with sidebar_stats.container():
@@ -641,7 +669,7 @@ with sidebar_stats.container():
     c1, c2 = st.columns(2)
     c1.metric("Scans", len(history))
     c2.metric("High Risk", high_count)
-    if history and st.button("🗑️ Clear History", use_container_width=True):
+    if history and st.button("🗑️ Clear History", width="stretch"):
         st.session_state["scan_history"] = []
         st.session_state["latest_result"] = None
         st.session_state["family_alerts"] = {}

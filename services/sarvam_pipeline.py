@@ -60,6 +60,7 @@ def get_model_config() -> Dict[str, str]:
     """Returns active model identifiers for UI display and calls."""
     return {
         "stt": _get_config("SARVAM_STT_MODEL", "saaras:v4") or "saaras:v4",
+        "prism": _get_config("SARVAM_PRISM_MODEL", "sarvam-prism") or "sarvam-prism",
         "llm": _get_config("SARVAM_LLM_MODEL", "sarvam-105b") or "sarvam-105b",
         "translate": _get_config("SARVAM_TRANSLATE_MODEL", "mayura:v1") or "mayura:v1",
         "tts": _get_config("SARVAM_TTS_MODEL", "bulbul:v4-flash") or "bulbul:v4-flash",
@@ -212,6 +213,98 @@ def translate_text(
     return {
         "translated_text": translated,
         "source_language_code": detected_code,
+    }
+
+
+def classify_with_prism(
+    text: str, forensic_context: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Runs fast calibrated scam triage using Sarvam Prism (Decisions API)."""
+    client = _get_client()
+    models = get_model_config()
+
+    if not hasattr(client, "decisions"):
+        raise RuntimeError(
+            "Installed sarvamai SDK does not expose client.decisions yet."
+        )
+
+    hints = ""
+    if forensic_context and forensic_context.get("signals"):
+        hints = "\nPre-scan signals: " + "; ".join(forensic_context["signals"][:4])
+
+    state = (
+        "Classify this message or call transcript received by a user in India for scam risk.\n"
+        f"Message:\n{text[:1500]}{hints}"
+    )
+
+    questions = {
+        "is_scam": {
+            "type": "noul",
+            "instructions": (
+                "Is this message likely a phishing attempt, payment fraud, "
+                "or social-engineering scam?"
+            ),
+            "criteria": {
+                "true": (
+                    "Contains phishing links, APK lures, fake urgency, requests for "
+                    "OTP/UPI PIN/QR scan to receive money, or police/utility threats."
+                ),
+                "false": (
+                    "Legitimate routine bank debit/credit alert or benign message with "
+                    "no suspicious links, credential requests, or coercive threats."
+                ),
+            },
+        },
+        "scam_category": {
+            "type": "choice",
+            "instructions": "Which category best fits this message?",
+            "criteria": {
+                "KYC Phishing": (
+                    "Bank KYC expiry, account block threat, or suspicious link/APK"
+                ),
+                "UPI / QR Refund Scam": (
+                    "Fake cashback, refund, or request to scan QR / enter UPI PIN"
+                ),
+                "Digital Arrest / Impersonation": (
+                    "Caller claiming to be police, CBI, customs, or court threatening arrest"
+                ),
+                "Utility / Account Block Threat": (
+                    "Electricity, gas, SIM, or parcel disconnection threat demanding urgent call"
+                ),
+                "Legitimate Notification": (
+                    "Genuine bank debit/credit alert with no suspicious links, PIN requests, or threats"
+                ),
+            },
+        },
+        "severity": {
+            "type": "score",
+            "instructions": "Rate the immediate financial or identity-theft risk.",
+            "criteria": ["safe", "low", "moderate", "high", "critical"],
+        },
+    }
+
+    response = client.decisions.create(
+        model=models["prism"],
+        state=state,
+        questions=questions,
+    )
+
+    raw = (
+        response.model_dump()
+        if hasattr(response, "model_dump")
+        else (response if isinstance(response, dict) else {"raw": str(response)})
+    )
+    answers = (
+        raw.get("answers")
+        or raw.get("decisions")
+        or raw.get("results")
+        or raw.get("responses")
+        or raw
+    )
+    return {
+        "model": models["prism"],
+        "answers": answers,
+        "raw": raw,
     }
 
 
