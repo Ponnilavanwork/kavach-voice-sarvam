@@ -1,53 +1,36 @@
-# 🛡️ KavachVoice — Multilingual Voice Cyber-Safety Shield
+# KavachVoice 🛡️
 
-KavachVoice is a multilingual voice cyber-safety and scam detection app built for the **Sarvam Year-End Hackathon**. It helps users—especially elders and non-English speakers—spot phishing, UPI refund scams, and digital arrest calls, and hear calm, clear spoken warnings in their own language.
+**Hybrid multilingual cyber-safety shield protecting Indian families and elders from digital scams across 11 languages.**
 
-## 🔗 Quick Links
-- **Live App:** https://kavach-voice-sarvam-whydbhasgviqhfnzgfupgc.streamlit.app
-- **Demo Video:** https://youtu.be/EdHD_7RcPpA
-- **GitHub Repo:** https://github.com/Ponnilavanwork/kavach-voice-sarvam
+Built for the **Sarvam Year-End Hackathon** (Beta Testers track).
 
-## ✨ Key Features
-- **Voice & Text Input:** Speak a suspicious call/message query or paste SMS/WhatsApp text directly.
-- **One-Click Scam Presets:** Test instantly with *KYC Phishing*, *UPI Refund Scam*, and *Digital Arrest Call*.
-- **10 Indian Languages (+ English):** End-to-end multilingual analysis and spoken safety warnings.
-- **Clear Risk Breakdown:** High/Medium/Low risk classification, explanation of red flags, and actionable next steps.
+🔗 **Live App:** https://kavach-voice-sarvam-whydbhasgviqhfnzgfupgc.streamlit.app/  
+🎬 **Day 3 Demo (`SAFE 4/100` + Sarvam Prism + Bengali Alert):** https://youtu.be/D-WKqLw-aT4  
+🎬 **Day 2 Demo (`HIGH 82/100` KYC Phishing + Tamil Alert):** https://youtu.be/gltwvSvuNYQ  
+💻 **Repository:** https://github.com/Ponnilavanwork/kavach-voice-sarvam
 
-## 🧠 Sarvam AI Stack
-- **Saaras (STT):** Converts spoken voice queries into text.
-- **Sarvam 105B (LLM):** Analyzes suspicious messages/calls and generates risk level + safety steps.
-- **Bulbul (TTS):** Delivers calm, empathetic spoken warnings in the user's chosen language.
+---
 
-## 🚀 Run Locally
+## Why KavachVoice?
 
-### 1. Clone the repo
-```bash
-git clone https://github.com/Ponnilavanwork/kavach-voice-sarvam.git
-cd kavach-voice-sarvam
-```
+Scam SMS and calls in India — KYC phishing, UPI QR refund traps, fake "Digital Arrest" police calls, and electricity disconnection threats — often arrive in English or mixed scripts while parents and elders feel safest responding in Tamil, Hindi, Bengali, Telugu, or other regional languages.
 
-### 2. Create a virtual environment & install dependencies
-```bash
-python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# Linux/macOS:
-# source .venv/bin/activate
+KavachVoice is **not a plain LLM wrapper**. It combines a **0 ms deterministic IoC forensic pre-scanner**, **calibrated risk triage via Sarvam Prism**, **structured reasoning from Sarvam 105B**, **hybrid safety guardrails**, and **calm, tag-free spoken warnings** with actionable **1930 / cybercrime.gov.in** reporting steps.
 
-pip install -r requirements.txt
-```
+---
 
-### 3. Add your environment variables
-Create a `.env` file in the root folder:
-```env
-SARVAM_API_KEY=your_sarvam_api_key_here
-SARVAM_TTS_MODEL=your_tts_model_name
-```
+## Architecture
 
-### 4. Start the app
-```bash
-streamlit run app.py
-```
-
-## 📌 Hackathon Track
-Built for the **Sarvam Year-End Hackathon** — empowering everyday digital safety across Indian languages.
+```mermaid
+flowchart TD
+    A[User Input: SMS / Text / Voice Query] --> B{Voice Audio?}
+    B -- Yes --> C[Saaras STT<br/>saaras:v4]
+    C --> D[0 ms IoC Forensic Pre-Scanner<br/>services/forensics.py]
+    B -- No --> D
+    D --> E[Optional Auto-Detect & Translate<br/>Mayura mayura:v1]
+    E --> F[Calibrated Risk Triage<br/>Sarvam Prism sarvam-prism]
+    F --> G[Deep Scam Analysis & Action Steps<br/>Sarvam 105B sarvam-105b]
+    G --> H[Hybrid Guardrail Verdict Merger<br/>Prevents High-Risk False SAFE]
+    H --> I[Native-Script Enforcement & Family Alerts<br/>Mayura mayura:v1]
+    I --> J[Calm Spoken Warning<br/>Bulbul TTS bulbul:v4-pro]
+    H --> K[1930 / cybercrime.gov.in Alert Card<br/>Copyable WhatsApp + .txt Report]
