@@ -227,8 +227,7 @@ def dictate_incident_report(
         file=audio_file,
         language_code=lang_code,
         mode="transcribe",
-        vocabulary={
-            "terms": [
+        vocabulary=[
                 "KavachVoice",
                 "UPI",
                 "KYC",
@@ -238,8 +237,7 @@ def dictate_incident_report(
                 "1930",
                 "cybercrime.gov.in",
                 "Digital Arrest",
-            ]
-        },
+            ],
         output_rules=COMPLAINT_OUTPUT_RULES,
     )
 
