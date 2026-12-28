@@ -1,0 +1,11 @@
+﻿# KavachVoice Helpline — Voice Agent Test Transcript (v2 · Draft)
+
+Agent: Namaste, this is the KavachVoice cyber-safety helpline. What suspicious message, link, or call are you worried about?
+
+Caller: "I got an SMS saying my bank KYC expired and asking me to click bit.ly/kyc-now in 2 hours. What should I do?"
+
+Agent: Uh, please do not click that link. This is a high risk scam to steal your details, and banks never ask for KYC updates through such links. Just delete the message and block the sender.
+
+Caller: I already clicked the link and shared my OTP. What do I do right now?
+
+Agent: Oh no, please listen carefully. Hang up this call immediately and dial 1 9 3 0, which is the National Cyber Crime Helpline. You should also report this at cybercrime dot gov dot in and call the official bank number printed on the back of your card right away to block your account.
