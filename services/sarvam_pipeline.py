@@ -62,8 +62,9 @@ def get_model_config() -> Dict[str, str]:
         "stt": _get_config("SARVAM_STT_MODEL", "saaras:v4") or "saaras:v4",
         "prism": _get_config("SARVAM_PRISM_MODEL", "sarvam-prism") or "sarvam-prism",
         "llm": _get_config("SARVAM_LLM_MODEL", "sarvam-105b") or "sarvam-105b",
+        "tf": _get_config("SARVAM_TF_MODEL", "glm5.3-flash") or "glm5.3-flash",
         "translate": _get_config("SARVAM_TRANSLATE_MODEL", "mayura:v1") or "mayura:v1",
-        "tts": _get_config("SARVAM_TTS_MODEL", "bulbul:v4-flash") or "bulbul:v4-flash",
+        "tts": _get_config("SARVAM_TTS_MODEL", "bulbul:v4-pro") or "bulbul:v4-pro",
     }
 
 
@@ -352,7 +353,7 @@ def analyze_scam(
     language_name: str = "English",
     forensic_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Analyzes a suspicious message/call using Sarvam 105B with native-script enforcement."""
+    """Analyzes a message/call using Sarvam 105B with 1 retry and explicit source logging."""
     client = _get_client()
     models = get_model_config()
 
@@ -378,38 +379,46 @@ def analyze_scam(
     system_prompt = (
         "You are KavachVoice, a calm, empathetic cyber-safety specialist protecting everyday "
         f"users and elders from digital scams in India. {script_rule} "
-        "Respond using valid JSON ONLY (no markdown, no commentary) with these exact keys:\n"
+        "Respond using ONE valid JSON object ONLY (no markdown fences, no commentary) with keys:\n"
         '- "risk_level": "HIGH", "MEDIUM", or "SAFE"\n'
         '- "scam_type": Short label (e.g., KYC phishing, UPI QR scam, Digital Arrest, Legitimate alert)\n'
         '- "summary": 1-2 clear sentences explaining why it is or is not a scam.\n'
         '- "red_flags": List of 1-4 concise warning signs (empty list [] if SAFE).\n'
         '- "action_steps": List of 2-3 immediate, practical steps the user should take.\n'
-        '- "voice_script": Comforting spoken advice (MAX 380 characters) written as plain '
-        "natural speech with NO XML/HTML tags or brackets so it can be read aloud directly. "
-        "Never tell users to enter a UPI PIN to receive money."
+        '- "voice_script": Comforting spoken advice (MAX 380 characters) as plain '
+        "natural speech with NO XML/HTML tags or brackets."
     )
 
     user_prompt = (
-        f"Suspicious message/call transcript:\n{text}\n\n"
-        f"Technical Pre-Scan Context (verify critically, avoid false alarms on legitimate debit alerts):\n"
+        f"Message / extracted document / transcript:\n{text[:2500]}\n\n"
+        f"Technical Pre-Scan Context (avoid false alarms on legitimate debit alerts):\n"
         f"{forensic_block}"
     )
 
-    response = client.chat.completions(
-        model=models["llm"],
-        messages=[
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-        temperature=0.2,
-        max_tokens=4096,
-        reasoning_effort="low",
-    )
+    raw_content = ""
+    parsed = None
+    for attempt in range(2):
+        retry_hint = (
+            ""
+            if attempt == 0
+            else "\nIMPORTANT: Output ONLY raw JSON starting with '{' and ending with '}'."
+        )
+        response = client.chat.completions(
+            model=models["llm"],
+            messages=[
+                {"role": "system", "content": system_prompt + retry_hint},
+                {"role": "user", "content": user_prompt},
+            ],
+            temperature=0.1 if attempt else 0.2,
+            max_tokens=4096,
+            reasoning_effort="low",
+        )
+        message = response.choices[0].message
+        raw_content = message.content if message and message.content else ""
+        parsed = extract_json_object(raw_content)
+        if parsed:
+            break
 
-    message = response.choices[0].message
-    raw_content = message.content if message and message.content else ""
-
-    parsed = extract_json_object(raw_content)
     if parsed:
         normalized = _normalize_llm_payload(parsed)
         if language_name != "English":
@@ -424,11 +433,14 @@ def analyze_scam(
             normalized["voice_script"] = ensure_language(
                 normalized["voice_script"], language_name
             )[:480]
+        normalized["analysis_source"] = "llm"
+        normalized["fallback_reason"] = ""
         return normalized
 
     fallback_level = (
         forensic_context.get("heuristic_level", "MEDIUM") if forensic_context else "MEDIUM"
     )
+    reason = "empty_response" if not raw_content.strip() else "invalid_json_output"
     if raw_content.strip():
         fallback_summary = raw_content.strip()[:300]
     elif fallback_level == "SAFE":
@@ -466,7 +478,7 @@ def analyze_scam(
         red_flags = [ensure_language(f, language_name) for f in red_flags]
         action_steps = [ensure_language(s, language_name) for s in action_steps]
 
-    return _normalize_llm_payload(
+    normalized = _normalize_llm_payload(
         {
             "risk_level": fallback_level,
             "scam_type": scam_type,
@@ -476,6 +488,9 @@ def analyze_scam(
             "voice_script": _strip_tags(fallback_summary)[:360],
         }
     )
+    normalized["analysis_source"] = "fallback"
+    normalized["fallback_reason"] = reason
+    return normalized
 
 
 def synthesize_speech(script: str, language_name: str = "English") -> bytes:

@@ -1,10 +1,15 @@
 import hashlib
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
 import streamlit as st
 
+from services.extended_pipeline import (
+    dictate_incident_report,
+    parse_document_with_doc_ai,
+    run_token_factory_consensus,
+)
 from services.forensics import (
     build_family_alert_text,
     merge_verdicts,
@@ -23,13 +28,14 @@ from services.sarvam_pipeline import (
     translate_text,
 )
 
+IST = timezone(timedelta(hours=5, minutes=30))
+
 st.set_page_config(
     page_title="KavachVoice | Cyber-Safety Shield",
     page_icon="🛡️",
     layout="wide",
 )
 
-# Theme-safe styling (works cleanly in both light & dark modes)
 st.markdown(
     """
     <style>
@@ -87,12 +93,23 @@ PRESET_SCAMS: Dict[str, str] = {
     ),
 }
 
-# Initialize session state safely
+EXT_TO_MIME = {
+    "pdf": "application/pdf",
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+}
+
 st.session_state.setdefault("scam_input", "")
 st.session_state.setdefault("input_source", "text")
 st.session_state.setdefault("selected_preset", "")
 st.session_state.setdefault("audio_cache", {})
+st.session_state.setdefault("last_voice_hash", "")
 st.session_state.setdefault("voice_transcript", "")
+st.session_state.setdefault("doc_text", "")
+st.session_state.setdefault("doc_meta", None)
+st.session_state.setdefault("dictate_result", None)
+st.session_state.setdefault("last_dictate_hash", "")
 st.session_state.setdefault("latest_result", None)
 st.session_state.setdefault("scan_history", [])
 st.session_state.setdefault("family_alerts", {})
@@ -105,24 +122,39 @@ def _select_preset(label: str, text: str) -> None:
     st.session_state["input_source"] = "text"
 
 
+def _on_text_change() -> None:
+    if st.session_state["scam_input"].strip():
+        st.session_state["input_source"] = "text"
+        st.session_state["selected_preset"] = ""
+
+
 def _clear_inputs() -> None:
     st.session_state["scam_input"] = ""
     st.session_state["selected_preset"] = ""
     st.session_state["voice_transcript"] = ""
+    st.session_state["doc_text"] = ""
+    st.session_state["doc_meta"] = None
     st.session_state["latest_result"] = None
+    st.session_state["input_source"] = "text"
 
 
-# Sidebar: Architecture, Emergency Info & Session Metrics placeholder
 models = get_model_config()
 with st.sidebar:
     st.header("🛡️ KavachVoice Stack")
     st.caption(
         f"**STT:** `{models['stt']}` (Saaras)  \n"
+        f"**OCR:** Sarvam Vision (Document AI)  \n"
         f"**Triage:** `{models['prism']}` (Sarvam Prism)  \n"
         f"**LLM:** `{models['llm']}` (Sarvam 105B)  \n"
+        f"**2nd Opinion:** `{models['tf']}` (Token Factory)  \n"
+        f"**Dictate:** `dictate-v1` (1930 Complaint)  \n"
         f"**Translate:** `{models['translate']}` (Mayura)  \n"
         f"**TTS:** `{models['tts']}` (Bulbul)  \n"
-        "**Engine:** Hybrid IoC Forensic Pre-Scanner"
+        "**Engine:** 0 ms IoC Forensic Pre-Scanner"
+    )
+    st.caption(
+        "**Platform Artifacts (`/artifacts/`):** Voice Agents helpline · "
+        "Content Studio dubbing · Indus Cowork safety briefer"
     )
 
     if not has_api_key():
@@ -147,18 +179,16 @@ with st.sidebar:
 
     st.divider()
     st.caption(
-        "Built for the **Sarvam Year-End Hackathon**. Messages are analyzed on demand "
-        "in session memory and never stored in a database."
+        "Built for the **Sarvam Year-End Hackathon**. Messages stay strictly in "
+        "session memory — no external message database."
     )
 
-# Main Header
 st.title("🛡️ KavachVoice")
 st.caption(
-    "Hybrid multilingual cyber-safety shield — deterministic IoC forensics + "
-    "Saaras STT + Sarvam Prism + Sarvam 105B + Mayura Translate + Bulbul TTS across 11 languages."
+    "Full-stack multilingual cyber-safety shield across 11 Indian languages — "
+    "IoC Forensics + Saaras + Document AI + Sarvam Prism + Sarvam 105B + Token Factory + Dictate + Mayura + Bulbul."
 )
 
-# Language & Quick Test Strip
 top_col1, top_col2 = st.columns([2, 1])
 with top_col1:
     language = st.selectbox("Choose your preferred language", list(LANGUAGE_MAP.keys()))
@@ -180,24 +210,33 @@ for col, (label, sample_text) in zip(preset_cols, PRESET_SCAMS.items()):
         args=(label, sample_text),
     )
 
-# Input Tabs
-tab_text, tab_voice = st.tabs(["📝 Paste Message / Text", "🎙️ Speak Your Query"])
+tab_text, tab_voice, tab_doc, tab_dictate = st.tabs(
+    [
+        "📝 Paste Message",
+        "🎙️ Speak Query (Saaras)",
+        "📄 Upload PDF / Notice (Doc AI)",
+        "📋 Dictate 1930 Complaint",
+    ]
+)
 
 with tab_text:
     st.text_area(
         "Suspicious SMS, WhatsApp message, or call scenario:",
         key="scam_input",
+        on_change=_on_text_change,
         placeholder="Paste any suspicious SMS/WhatsApp message or click one of the scenario buttons above...",
         height=120,
     )
-    if st.session_state["scam_input"].strip():
-        st.session_state["input_source"] = "text"
 
 with tab_voice:
-    audio_data = st.audio_input("Tap to record details of a suspicious call or message")
+    audio_data = st.audio_input(
+        "Tap to record details of a suspicious call or message",
+        key="voice_query_audio",
+    )
     if audio_data is not None:
         raw_bytes = audio_data.getvalue()
-        cache_key = f"{language}:{hashlib.sha256(raw_bytes).hexdigest()}"
+        voice_hash = hashlib.sha256(raw_bytes).hexdigest()
+        cache_key = f"{language}:{voice_hash}"
         if cache_key in st.session_state["audio_cache"]:
             transcript = st.session_state["audio_cache"][cache_key]
         else:
@@ -211,13 +250,115 @@ with tab_voice:
 
         if transcript:
             st.session_state["voice_transcript"] = transcript
-            st.session_state["input_source"] = "voice"
+            if voice_hash != st.session_state["last_voice_hash"]:
+                st.session_state["input_source"] = "voice"
+                st.session_state["last_voice_hash"] = voice_hash
             st.info(f"**Transcript ({language}):** {transcript}")
 
-# Resolve active query explicitly (prevents stale text overwriting voice)
-if st.session_state["input_source"] == "voice" and st.session_state["voice_transcript"]:
+with tab_doc:
+    st.caption(
+        "Upload a suspicious electricity bill, fake police 'Digital Arrest' notice, or payment screenshot "
+        "(PDF / PNG / JPG, up to 10 pages) to parse with **Sarvam Document AI** and run full scam triage."
+    )
+    uploaded_doc = st.file_uploader(
+        "Upload suspicious PDF or image screenshot",
+        type=["pdf", "png", "jpg", "jpeg"],
+        key="doc_ai_uploader",
+    )
+    if uploaded_doc is not None:
+        extract_btn = st.button(
+            "📄 Extract Text with Document AI",
+            key="extract_doc_btn",
+            width="stretch",
+        )
+        if extract_btn:
+            if not has_api_key():
+                st.warning("Configure SARVAM_API_KEY to run Sarvam Document AI.")
+            else:
+                ext = uploaded_doc.name.rsplit(".", 1)[-1].lower()
+                mime = uploaded_doc.type or EXT_TO_MIME.get(ext, "application/pdf")
+                with st.spinner("Parsing document with Sarvam Vision (Document AI)..."):
+                    try:
+                        doc_res = parse_document_with_doc_ai(
+                            file_bytes=uploaded_doc.getvalue(),
+                            filename=uploaded_doc.name,
+                            mime_type=mime,
+                            language_name=language,
+                        )
+                        st.session_state["doc_text"] = doc_res["markdown"]
+                        st.session_state["doc_meta"] = {
+                            "filename": uploaded_doc.name,
+                            "job_id": doc_res["job_id"],
+                            "status": doc_res["status"],
+                        }
+                        st.session_state["input_source"] = "doc"
+                        if doc_res["markdown"]:
+                            st.success(
+                                f"Extracted {len(doc_res['markdown'])} chars from **{uploaded_doc.name}** "
+                                f"(job `{doc_res['job_id']}`). Click **Check for Scam** below!"
+                            )
+                        else:
+                            st.warning("Document parsed cleanly, but no readable text was found.")
+                    except Exception as exc:
+                        st.error(f"Document AI parsing failed: {exc}")
+
+    if st.session_state["doc_text"]:
+        meta = st.session_state["doc_meta"] or {}
+        st.text_area(
+            f"Extracted Markdown ({meta.get('filename', 'document')}):",
+            value=st.session_state["doc_text"],
+            height=130,
+            disabled=True,
+        )
+
+with tab_dictate:
+    st.caption(
+        "Speak what happened (up to 30 seconds, in any supported Indian language). "
+        "**Sarvam Dictate** strips filler words and formats a clean **1930 / cybercrime.gov.in** complaint draft."
+    )
+    incident_audio = st.audio_input(
+        "Record your incident statement (<=30s)",
+        key="dictate_complaint_audio",
+    )
+    if incident_audio is not None:
+        inc_bytes = incident_audio.getvalue()
+        inc_hash = f"{language}:{hashlib.sha256(inc_bytes).hexdigest()}"
+        if inc_hash != st.session_state["last_dictate_hash"]:
+            if not has_api_key():
+                st.warning("Configure SARVAM_API_KEY to use Sarvam Dictate.")
+            else:
+                with st.spinner("Cleaning statement & building 1930 draft with Sarvam Dictate..."):
+                    try:
+                        d_res = dictate_incident_report(inc_bytes, language_name=language)
+                        st.session_state["dictate_result"] = d_res
+                        st.session_state["last_dictate_hash"] = inc_hash
+                    except Exception as exc:
+                        st.error(f"Dictate failed: {exc}")
+
+    d_res = st.session_state.get("dictate_result")
+    if d_res:
+        st.success(f"Draft generated via `{d_res['model']}` (`{d_res['language']}`).")
+        if d_res.get("degraded"):
+            st.warning(f"Dictate finishing degraded ({d_res['degraded']}); showing raw transcript.")
+        st.code(d_res["draft_text"], language=None)
+        if d_res.get("structured"):
+            with st.expander("Structured JSON output (`output_rules`)"):
+                st.json(d_res["structured"])
+        st.download_button(
+            "⬇️ Download 1930 Complaint Draft (.txt)",
+            data=d_res["draft_text"],
+            file_name="kavachvoice_1930_complaint_draft.txt",
+            mime="text/plain",
+        )
+
+# Resolve active query cleanly without stale overwrites
+if st.session_state["input_source"] == "doc" and st.session_state["doc_text"]:
+    active_query = st.session_state["doc_text"].strip()
+    meta_name = (st.session_state["doc_meta"] or {}).get("filename", "document")
+    active_label = f"📄 Document AI: {meta_name}"
+elif st.session_state["input_source"] == "voice" and st.session_state["voice_transcript"]:
     active_query = st.session_state["voice_transcript"].strip()
-    active_label = "🎙️ Voice transcript"
+    active_label = "🎙️ Voice transcript (Saaras)"
 else:
     active_query = st.session_state["scam_input"].strip()
     active_label = (
@@ -229,29 +370,27 @@ else:
 if active_query:
     st.caption(f"Ready to analyze **{active_label}** ({len(active_query)} chars)")
 
-# Action Row
 btn_col1, btn_col2 = st.columns([4, 1])
 run_scan = btn_col1.button("🔍 Check for Scam", type="primary", width="stretch")
 btn_col2.button("Clear", width="stretch", on_click=_clear_inputs)
 
 if run_scan:
     if not active_query:
-        st.warning("Click a scenario button above, paste a message, or record a voice query first.")
+        st.warning("Click a scenario button, paste a message, speak a query, or upload a PDF/image first.")
     else:
         t_start = time.perf_counter()
         detected_lang_name = ""
         analysis_input = active_query
         prism_result = None
         prism_ms = 0
+        tf_result = None
+        tf_ms = 0
         llm_result = None
         llm_error = ""
         audio_bytes = None
         tts_error = ""
-        forensic_ms = 0
-        llm_ms = 0
-        tts_ms = 0
 
-        with st.status("Running KavachVoice hybrid analysis pipeline...", expanded=True) as status:
+        with st.status("Running KavachVoice hybrid multi-model pipeline...", expanded=True) as status:
             # Step 1: Deterministic Forensic Pre-Scan
             t0 = time.perf_counter()
             forensic = run_forensic_scan(active_query)
@@ -261,7 +400,7 @@ if run_scan:
                 f"({len(forensic['signals'])} indicators, `{forensic_ms} ms`)"
             )
 
-            # Step 2: Optional Mayura Auto-Detect & Cross-Lingual Translation
+            # Step 2: Optional Mayura Auto-Detect & Translation
             if auto_translate_input and has_api_key():
                 try:
                     t0 = time.perf_counter()
@@ -280,14 +419,14 @@ if run_scan:
                             f"English translation (Mayura): {translated_en}"
                         )
                     st.write(
-                        f"2. **Mayura Language Detection:** Detected `{detected_lang_name}` "
+                        f"2. **Mayura Language Detection:** `{detected_lang_name}` "
                         f"(`{int((time.perf_counter() - t0) * 1000)} ms`)"
                     )
                 except Exception as exc:
                     st.write(f"2. **Mayura Translation skipped:** {exc}")
             else:
                 st.write(
-                    "2. **Mayura Cross-Lingual Input:** Skipped (available anytime below for family alerts)"
+                    "2. **Mayura Cross-Lingual Input:** Skipped (available below for family alerts)"
                 )
 
             # Step 3: Sarvam Prism Calibrated Risk Triage
@@ -304,7 +443,7 @@ if run_scan:
             else:
                 st.write("3. **Sarvam Prism skipped** (offline mode).")
 
-            # Step 4: Sarvam 105B Deep Reasoning
+            # Step 4: Sarvam 105B Deep Reasoning (with retry & explicit source tracking)
             if has_api_key():
                 t0 = time.perf_counter()
                 try:
@@ -314,8 +453,13 @@ if run_scan:
                         forensic_context=forensic,
                     )
                     llm_ms = int((time.perf_counter() - t0) * 1000)
+                    src_tag = (
+                        "Sarvam 105B"
+                        if llm_result.get("analysis_source") == "llm"
+                        else f"Fallback ({llm_result.get('fallback_reason', 'parse')})"
+                    )
                     st.write(
-                        f"4. **Sarvam 105B Verdict:** `{llm_result['risk_level']}` "
+                        f"4. **{src_tag} Verdict:** `{llm_result['risk_level']}` "
                         f"— *{llm_result['scam_type']}* (`{llm_ms} ms`)"
                     )
                 except Exception as exc:
@@ -329,6 +473,28 @@ if run_scan:
 
             merged = merge_verdicts(forensic, llm_result)
 
+            # Step 5: Token Factory Independent Second Opinion (glm5.3-flash)
+            if has_api_key():
+                t0 = time.perf_counter()
+                try:
+                    tf_result = run_token_factory_consensus(
+                        analysis_input,
+                        primary_risk=merged["final_level"],
+                        forensic_context=forensic,
+                    )
+                    tf_ms = int((time.perf_counter() - t0) * 1000)
+                    agree_txt = (
+                        "AGREE" if tf_result["agrees_with_primary"] else "SPLIT OPINION"
+                    )
+                    st.write(
+                        f"5. **Token Factory ({tf_result['model']}):** "
+                        f"`{tf_result['risk_level']}` — *{agree_txt}* (`{tf_ms} ms`)"
+                    )
+                except Exception as exc:
+                    st.write(f"5. **Token Factory skipped:** {exc}")
+            else:
+                st.write("5. **Token Factory skipped** (offline mode).")
+
             # Build normalized display fields
             if llm_result:
                 scam_type = llm_result["scam_type"]
@@ -336,7 +502,9 @@ if run_scan:
                 red_flags = llm_result["red_flags"]
                 action_steps = llm_result["action_steps"]
                 voice_script = llm_result["voice_script"]
+                analysis_source = llm_result.get("analysis_source", "llm")
             else:
+                analysis_source = "forensic_only"
                 scam_type = (
                     forensic["categories"][0]
                     if forensic["categories"]
@@ -363,22 +531,25 @@ if run_scan:
                     action_steps = [ensure_language(s, language) for s in action_steps]
                 voice_script = summary[:360]
 
-            # Step 5: Bulbul Calm Spoken Warning (auto-translated by Mayura if needed)
+            # Step 6: Bulbul Calm Spoken Warning
             if has_api_key() and voice_script:
                 t0 = time.perf_counter()
                 try:
                     audio_bytes = synthesize_speech(voice_script, language)
                     tts_ms = int((time.perf_counter() - t0) * 1000)
-                    st.write(f"5. **Bulbul Voice Warning:** Generated (`{tts_ms} ms`)")
+                    st.write(f"6. **Bulbul Voice Warning:** Generated (`{tts_ms} ms`)")
                 except Exception as exc:
                     tts_error = str(exc)
-                    st.write(f"5. **Bulbul Audio skipped:** {tts_error}")
+                    st.write(f"6. **Bulbul Audio skipped:** {tts_error}")
             else:
-                st.write("5. **Bulbul Audio:** Skipped (no API key or script)")
+                st.write("6. **Bulbul Audio:** Skipped (no API key or script)")
 
             total_ms = int((time.perf_counter() - t_start) * 1000)
             status.update(
-                label=f"Analysis complete in {total_ms} ms — {merged['final_level']} ({merged['combined_score']}/100)",
+                label=(
+                    f"Analysis complete in {total_ms} ms — "
+                    f"{merged['final_level']} ({merged['combined_score']}/100)"
+                ),
                 state="complete",
                 expanded=False,
             )
@@ -395,15 +566,20 @@ if run_scan:
             iocs=forensic["iocs"],
         )
 
+        ist_stamp = datetime.now(IST).strftime("%H:%M:%S IST")
         record = {
             "scan_id": scan_id,
-            "timestamp": datetime.now().strftime("%H:%M:%S"),
+            "timestamp": ist_stamp,
+            "source_label": active_label,
+            "analysis_source": analysis_source,
             "language": language,
             "detected_lang": detected_lang_name,
             "query": active_query,
             "forensic": forensic,
             "prism_result": prism_result,
             "prism_ms": prism_ms,
+            "tf_result": tf_result,
+            "tf_ms": tf_ms,
             "merged": merged,
             "scam_type": scam_type,
             "summary": summary,
@@ -420,16 +596,21 @@ if run_scan:
         st.session_state["scan_history"].insert(
             0,
             {
-                "Time": record["timestamp"],
+                "Time (IST)": record["timestamp"],
                 "Level": merged["final_level"],
                 "Score": f"{merged['combined_score']}/100",
                 "Category": scam_type,
+                "Engine": analysis_source,
+                "Consensus": (
+                    "2/2 Agree"
+                    if (tf_result and tf_result["agrees_with_primary"])
+                    else (f"Split ({tf_result['risk_level']})" if tf_result else "—")
+                ),
                 "Language": language,
-                "Snippet": active_query[:65] + ("..." if len(active_query) > 65 else ""),
+                "Snippet": active_query[:55] + ("..." if len(active_query) > 55 else ""),
             },
         )
 
-# Render latest result OUTSIDE button click so Mayura/Switch/Download interactions persist
 result = st.session_state.get("latest_result")
 if result:
     st.divider()
@@ -437,13 +618,12 @@ if result:
     level = merged["final_level"]
     score = merged["combined_score"]
     forensic = result["forensic"]
+    tf_res = result.get("tf_result")
 
-    # Instant 1-click re-translate & re-speak when user changes the language dropdown
     if result["language"] != language:
         sw_col1, sw_col2 = st.columns([3, 1])
         sw_col1.info(
-            f"Showing result in **{result['language']}**. "
-            f"You selected **{language}** above."
+            f"Showing result in **{result['language']}**. You selected **{language}** above."
         )
         if sw_col2.button(
             f"🔊 Switch to {language}",
@@ -521,6 +701,18 @@ if result:
             unsafe_allow_html=True,
         )
 
+    if tf_res:
+        if tf_res["agrees_with_primary"]:
+            st.success(
+                f"🤝 **Multi-Model Consensus (`2/2` Agree `{level}`):** "
+                f"`sarvam-105b` + Token Factory `{tf_res['model']}` (`{result.get('tf_ms', 0)} ms`) — {tf_res['reason']}"
+            )
+        else:
+            st.warning(
+                f"⚖️ **Split Verdict:** Primary=`{level}`, "
+                f"Token Factory `{tf_res['model']}`=`{tf_res['risk_level']}` — {tf_res['reason']}"
+            )
+
     if merged.get("override_applied"):
         st.info(
             "🛡️ **Hybrid Guardrail Active:** Deterministic IoC rules elevated this risk level "
@@ -530,7 +722,6 @@ if result:
     if result.get("llm_error"):
         st.warning(f"AI service note: {result['llm_error']}")
 
-    # Top KPI Metrics + Visual Progress Bar
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Combined Risk Score", f"{score} / 100")
     m2.metric("Forensic Pre-Scan", f"{forensic['forensic_score']} / 100")
@@ -538,7 +729,6 @@ if result:
     m4.metric("Pipeline Latency", f"{result['latency_ms']} ms")
     st.progress(score / 100.0)
 
-    # Side-by-side Explanation & Action Steps
     left, right = st.columns(2)
     with left:
         st.subheader("Why?")
@@ -555,15 +745,13 @@ if result:
         if level in {"HIGH", "MEDIUM"}:
             st.error("📞 **India Cyber Helpline:** Call **1930** or report at **cybercrime.gov.in**")
 
-    # Voice Warning Audio
     if result["audio_bytes"]:
         st.subheader(f"🔊 Spoken Safety Warning ({result['language']} — Bulbul)")
         st.audio(result["audio_bytes"], format="audio/wav", autoplay=True)
     elif result["tts_error"]:
         st.warning(f"Could not generate audio playback: {result['tts_error']}")
 
-    # Technical Evidence / IoC Breakdown + Sarvam Prism Telemetry
-    with st.expander("🔎 Forensic Evidence & Extracted Indicators (IoCs)", expanded=(level == "HIGH")):
+    with st.expander("🔎 Forensic Evidence, Sarvam Prism & Consensus Telemetry", expanded=(level == "HIGH")):
         iocs = forensic["iocs"]
         ic1, ic2, ic3 = st.columns(3)
         ic1.markdown(
@@ -593,7 +781,13 @@ if result:
             )
             st.json(result["prism_result"]["answers"])
 
-    # Cross-Language Family Alert Feature (Mayura + Bulbul)
+        if tf_res:
+            st.divider()
+            st.markdown(
+                f"**Token Factory Second Opinion** (`{tf_res['model']}`, `{result.get('tf_ms', 0)} ms`): "
+                f"`{tf_res['risk_level']}` — {tf_res['reason']}"
+            )
+
     with st.expander("👨‍👩‍👧 Warn a Family Member in Another Language (Mayura + Bulbul)"):
         st.caption(
             "Translate this safety alert into your parent's or relative's preferred language "
@@ -646,7 +840,6 @@ if result:
             if fam_payload["audio"]:
                 st.audio(fam_payload["audio"], format="audio/wav")
 
-    # Copyable Alert & Download Report
     with st.expander("📤 Share Alert or Download Safety Report"):
         st.caption("Click the copy icon on the right to paste directly into WhatsApp/SMS:")
         st.code(result["alert_text"], language=None)
@@ -657,12 +850,10 @@ if result:
             mime="text/plain",
         )
 
-# Session Comparison Table
 if st.session_state["scan_history"]:
     with st.expander(f"📊 Session Scan History ({len(st.session_state['scan_history'])})"):
         st.dataframe(st.session_state["scan_history"], width="stretch", hide_index=True)
 
-# Populate sidebar metrics AFTER scan_history updates so counts are always live
 with sidebar_stats.container():
     history: List[Dict[str, Any]] = st.session_state["scan_history"]
     high_count = sum(1 for h in history if h.get("Level") == "HIGH")
