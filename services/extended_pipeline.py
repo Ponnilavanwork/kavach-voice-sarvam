@@ -64,17 +64,32 @@ def run_token_factory_consensus(
         temperature=0.1,
         max_tokens=500,
     )
-    raw = (response.choices[0].message.content or "").strip()
-    parsed = extract_json_object(raw) or {}
-    second_level = str(parsed.get("risk_level", "MEDIUM")).upper().strip()
-    if second_level not in {"HIGH", "MEDIUM", "SAFE"}:
-        second_level = "MEDIUM"
+    choices = getattr(response, "choices", None) or []
+    raw = (
+        (choices[0].message.content or "").strip()
+        if choices and getattr(choices[0], "message", None)
+        else ""
+    )
+    parsed = extract_json_object(raw)
+    parsed_level = (
+        str(parsed.get("risk_level", "")).upper().strip() if parsed else ""
+    )
+    parse_ok = parsed_level in {"HIGH", "MEDIUM", "SAFE"}
+    second_level = parsed_level if parse_ok else "MEDIUM"
+    reason = (
+        str(parsed.get("reason", "")).strip()
+        if parsed and str(parsed.get("reason", "")).strip()
+        else (raw[:220] or "Model did not return structured JSON.")
+    )
 
     return {
         "model": model,
         "risk_level": second_level,
-        "agrees_with_primary": second_level == str(primary_risk).upper().strip(),
-        "reason": str(parsed.get("reason", raw[:220])).strip(),
+        "agrees_with_primary": (
+            parse_ok and second_level == str(primary_risk).upper().strip()
+        ),
+        "parse_ok": parse_ok,
+        "reason": reason,
         "raw": raw,
     }
 
@@ -92,9 +107,10 @@ def parse_document_with_doc_ai(
     """
     client = _get_client()
     lang_code = LANGUAGE_MAP.get(language_name, "en-IN")
+    safe_name = (filename or "document.pdf").strip() or "document.pdf"
 
     job = client.doc_ai.parse(
-        file=[(filename, io.BytesIO(file_bytes), mime_type)],
+        file=[(safe_name, io.BytesIO(file_bytes), mime_type)],
         language=lang_code,
         output_format="md",
         auto_orient=True,
@@ -107,7 +123,7 @@ def parse_document_with_doc_ai(
     status = "submitted"
     while time.monotonic() < deadline:
         st = client.doc_ai.get_status(job_id=job_id)
-        status = getattr(st, "status", str(st))
+        status = str(getattr(st, "status", st)).strip().lower()
         if status in TERMINAL_DOC_STATUSES:
             break
         time.sleep(3)
@@ -116,18 +132,27 @@ def parse_document_with_doc_ai(
         raise RuntimeError(f"Document AI job {job_id} ended with status: {status}")
 
     dl = client.doc_ai.get_download_url(job_id=job_id)
-    dl_url = getattr(dl, "url", "")
+    dl_url = str(
+        getattr(dl, "url", None) or getattr(dl, "download_url", None) or ""
+    ).strip()
     if not dl_url.startswith(("https://", "http://")):
-        raise RuntimeError(f"Invalid download URL returned for Document AI job {job_id}.")
+        raise RuntimeError(
+            f"Invalid download URL returned for Document AI job {job_id}."
+        )
 
     with urllib.request.urlopen(dl_url, timeout=30) as resp:
         payload_bytes = resp.read()
 
     if zipfile.is_zipfile(io.BytesIO(payload_bytes)):
         with zipfile.ZipFile(io.BytesIO(payload_bytes)) as zf:
-            md_files = sorted(n for n in zf.namelist() if n.endswith(".md"))
+            names = sorted(zf.namelist())
+            target_files = [n for n in names if n.lower().endswith(".md")]
+            if not target_files:
+                target_files = [
+                    n for n in names if n.lower().endswith((".txt", ".html"))
+                ]
             markdown = "\n\n".join(
-                zf.read(n).decode("utf-8", errors="replace") for n in md_files
+                zf.read(n).decode("utf-8", errors="replace") for n in target_files
             )
     else:
         markdown = payload_bytes.decode("utf-8", errors="replace")
@@ -140,9 +165,14 @@ def parse_document_with_doc_ai(
     }
 
 
-def format_complaint_text(structured: Optional[Dict[str, Any]], cleaned_text: str) -> str:
+def format_complaint_text(
+    structured: Optional[Dict[str, Any]], cleaned_text: str
+) -> str:
     """Formats a structured Dictate output into a ready-to-paste 1930 complaint draft."""
-    lines = ["Cybercrime Incident Complaint Draft (1930 / cybercrime.gov.in)", "=" * 62]
+    lines = [
+        "Cybercrime Incident Complaint Draft (1930 / cybercrime.gov.in)",
+        "=" * 62,
+    ]
     if structured:
         lines.extend(
             [
