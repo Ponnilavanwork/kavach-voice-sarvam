@@ -1,4 +1,5 @@
 import io
+import re
 import time
 import urllib.request
 import zipfile
@@ -17,16 +18,95 @@ TERMINAL_DOC_STATUSES = {"completed", "partially_completed", "failed", "rejected
 DICTATE_LANG_OVERRIDES = {"Odia": "or-IN"}
 
 COMPLAINT_OUTPUT_RULES = (
-    "Return valid JSON only with these exact flat keys: "
-    '"incident_type": short string (e.g. KYC phishing, UPI fraud, Digital Arrest, other); '
-    '"amount_lost_inr": digits only string or null if no money was lost; '
-    '"incident_datetime": string or null; '
-    '"suspect_contact": phone number, UPI ID, URL, or null; '
-    '"complaint_summary": clear 2-3 sentence formal summary in English suitable for India\'s '
-    '1930 helpline and cybercrime.gov.in portal; '
-    '"recommended_actions": short string listing immediate next steps. '
-    "Write every JSON value in English. Use null when a detail was not mentioned."
+    "You are extracting structured cybercrime complaint fields from a spoken Indian scam report. "
+    "Return valid JSON ONLY (no markdown, no explanation) with these exact flat keys:\n"
+    '- "incident_type": choose the closest match from '
+    '["KYC phishing", "UPI fraud", "Digital Arrest", "Electricity bill scam", "OTP scam", "Job scam", "other"]. '
+    "Only use \"other\" if none apply.\n"
+    '- "amount_lost_inr": digits only string (e.g. "4500"), converting spoken words to numerals. Use null only if no loss occurred.\n'
+    '- "incident_datetime": exact date and time mentioned (e.g. "28 Dec 2026, 9:00 PM") or null.\n'
+    '- "suspect_contact": phone number (preserve ALL 10 digits with no missing trailing digits), '
+    "UPI ID, or suspicious URL mentioned (normalize spoken 'dot' to '.'). Use null if none mentioned.\n"
+    '- "complaint_summary": clear 2-3 sentence formal English summary suitable for India\'s '
+    "1930 helpline and cybercrime.gov.in portal.\n"
+    '- "recommended_actions": short string listing immediate next steps (e.g., call 1930, freeze UPI/bank card, preserve screenshots).\n'
+    "Write every JSON value in English. Do not omit any key."
 )
+
+
+def _backfill_complaint_fields(
+    structured: Optional[Dict[str, Any]], cleaned_text: str
+) -> Dict[str, Any]:
+    """Deterministically fills missing/weak Dictate JSON fields from the cleaned transcript."""
+    result: Dict[str, Any] = dict(structured) if isinstance(structured, dict) else {}
+    text = (cleaned_text or "").strip()
+    lower = text.lower()
+
+    # 1. incident_type backfill if missing or generic "other"
+    current_type = str(result.get("incident_type") or "").strip().lower()
+    if not current_type or current_type == "other":
+        if "digital arrest" in lower or "police" in lower or "cbi" in lower:
+            result["incident_type"] = "Digital Arrest"
+        elif "electricity" in lower or "power cut" in lower or "power will be" in lower:
+            result["incident_type"] = "Electricity bill scam"
+        elif "kyc" in lower:
+            result["incident_type"] = "KYC phishing"
+        elif "upi" in lower or "refund" in lower:
+            result["incident_type"] = "UPI fraud"
+        elif "otp" in lower:
+            result["incident_type"] = "OTP scam"
+        elif not result.get("incident_type"):
+            result["incident_type"] = "other"
+
+    # 2. amount_lost_inr backfill (e.g., "Rs. 4,500", "₹4500", "4500 rupees")
+    if not result.get("amount_lost_inr"):
+        amt_match = re.search(
+            r"(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(?:rupees|rs\b|inr\b)",
+            text,
+            re.IGNORECASE,
+        )
+        if amt_match:
+            raw_amt = (amt_match.group(1) or amt_match.group(2) or "").replace(",", "")
+            if raw_amt:
+                result["amount_lost_inr"] = raw_amt
+
+    # 3. suspect_contact backfill (10-digit Indian phone, UPI ID, or URL)
+    if not result.get("suspect_contact"):
+        contacts = []
+        # Normalize spaced/hyphenated digits for 10-digit phone detection
+        compact_phones = re.findall(r"(?<!\d)(?:\+?91[\s-]?)?([6-9](?:[\s-]?\d){9})(?!\d)", text)
+        for p in compact_phones:
+            digits = re.sub(r"\D", "", p)
+            if len(digits) == 10 and digits not in contacts:
+                contacts.append(digits)
+
+        upi_ids = re.findall(r"\b[a-zA-Z0-9._-]{2,}@[a-zA-Z]{2,}\b", text)
+        for u in upi_ids:
+            if u not in contacts:
+                contacts.append(u)
+
+        urls = re.findall(
+            r"\b(?:https?://)?(?:bit\.ly|tinyurl\.com|t\.co|[a-zA-Z0-9-]+\.(?:com|in|org|net|xyz|top|ly))(?:/[^\s,)]*)?",
+            text,
+            re.IGNORECASE,
+        )
+        for url in urls:
+            if "cybercrime.gov.in" not in url.lower() and url not in contacts:
+                contacts.append(url)
+
+        if contacts:
+            result["suspect_contact"] = ", ".join(contacts[:3])
+
+    # 4. Ensure summary & recommended actions exist
+    if not result.get("complaint_summary") and text:
+        result["complaint_summary"] = text
+    if not result.get("recommended_actions"):
+        result["recommended_actions"] = (
+            "Call 1930 immediately, report on cybercrime.gov.in, ask your bank to freeze "
+            "the affected UPI/account, and preserve SMS, call logs, and transaction receipts."
+        )
+
+    return result
 
 
 def run_token_factory_consensus(
@@ -213,7 +293,8 @@ def dictate_incident_report(
 ) -> Dict[str, Any]:
     """
     Dictate (#8): converts a <=30s spoken scam report into clean finished text
-    plus structured JSON complaint fields via output_rules.
+    plus structured JSON complaint fields via output_rules, with deterministic
+    regex backfill for critical fields.
     """
     client = _get_client()
     lang_code = DICTATE_LANG_OVERRIDES.get(
@@ -244,7 +325,8 @@ def dictate_incident_report(
         if isinstance(output_block, dict)
         else getattr(output_block, "text", "")
     )
-    structured = extract_json_object(str(output_text or ""))
+    parsed = extract_json_object(str(output_text or ""))
+    structured = _backfill_complaint_fields(parsed, cleaned_text or raw_transcript)
 
     return {
         "language": lang_code,
